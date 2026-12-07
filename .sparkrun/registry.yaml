@@ -1,0 +1,6 @@
+registries:
+  - name: la35
+    description: Qwen4-35B-A3B #8 W5C-CHAMPION recipe and its vLLM patch mod for one DGX Spark (GB10)
+    recipes: recipes
+    mods: mods
+    visible: true

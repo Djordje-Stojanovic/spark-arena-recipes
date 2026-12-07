@@ -1,0 +1,73 @@
+--- a/vllm/v1/worker/gpu/spec_decode/dflash/utils.py
++++ b/vllm/v1/worker/gpu/spec_decode/dflash/utils.py
+@@ -74,6 +74,52 @@
+         _mbx_q = __import__("os").environ.get("MBX_DFLASH_DRAFT_HEAD", "")  # MBX 63: drafter-only quantized head
+         if _mbx_q in ("nvfp4", "fp8"):
+             from vllm.model_executor.layers.quantization.online.lm_head import quantized_lm_head_copy
+-            dflash_model.lm_head = quantized_lm_head_copy(target_lm_head, _mbx_q)
++            if __import__('os').environ.get('S1_TRIM')=='1':
++                import torch
++                from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
++                from vllm.model_executor.layers.logits_processor import LogitsProcessor
++                from vllm.model_executor.layers.quantization.online.lm_head import _LM_HEAD_METHODS
++                from vllm.utils.torch_utils import set_default_torch_dtype
++                raw_target_head=target_lm_head
++                full_v=raw_target_head.weight.shape[0]
++                assert full_v==248320 and raw_target_head.weight.dtype==torch.bfloat16
++                assert _mbx_q in ('fp8','nvfp4')
++                trim_n,spec_start,n_bpe=98304,248044,98028
++                d2t_ids = torch.cat([
++                    torch.arange(0, n_bpe, dtype=torch.long, device=raw_target_head.weight.device),
++                    torch.arange(spec_start, full_v, dtype=torch.long, device=raw_target_head.weight.device),
++                ])
++                dtype = raw_target_head.weight.dtype
++                trimmed_bf16 = raw_target_head.weight.data[d2t_ids].contiguous()
++                with set_default_torch_dtype(dtype):
++                    draft_trimmed = ParallelLMHead(
++                        trim_n,
++                        raw_target_head.embedding_dim,
++                        params_dtype=dtype,
++                        org_num_embeddings=trim_n,
++                        padding_size=128,
++                        prefix=raw_target_head.prefix + ".trimmed",
++                        disable_tp=True,
++                        quant_method=_LM_HEAD_METHODS[_mbx_q](),
++                    )
++                draft_trimmed.weight = torch.nn.Parameter(trimmed_bf16, requires_grad=False)
++                draft_trimmed.quant_method.process_weights_after_loading(draft_trimmed)
++                for p in draft_trimmed.parameters(recurse=False):
++                    if hasattr(p, "weight_loader"):
++                        del p.weight_loader
++                dflash_model.lm_head = draft_trimmed
++                dflash_model._d2t_ids = d2t_ids
++                draft_cfg = dflash_model.config.dflash_config
++                softcap = float(draft_cfg.get("final_logit_softcapping") or 0.0)
++                dflash_model.candidate_logits_processor = LogitsProcessor(
++                    trim_n,
++                    scale=float(draft_cfg.get("output_multiplier", 1.0)),
++                    soft_cap=softcap if softcap > 0 else None,
++                )
++
++                assert get_target_lm_head(target_model,target_language_model) is raw_target_head
++                print(f'S1 trimmed {_mbx_q} drafter rows={trim_n}, BPE={n_bpe}, specials={full_v-spec_start}; verifier original {raw_target_head.weight.dtype} rows={full_v}',flush=True)
++            else:
++                dflash_model.lm_head = quantized_lm_head_copy(target_lm_head, _mbx_q)
+ 
+     return dflash_model
+--- a/vllm/model_executor/models/qwen3_dflash2.py
++++ b/vllm/model_executor/models/qwen3_dflash2.py
+@@ -568,9 +568,13 @@
+     def compute_candidates(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+-        return self.candidate_logits_processor.get_top_k_tokens(
++        ids, unary = self.candidate_logits_processor.get_top_k_tokens(
+             self.lm_head, hidden_states, self.model.candidate_selector.top_k
+         )
++        d2t = getattr(self, "_d2t_ids", None)
++        if d2t is not None:
++            ids = d2t[ids]
++        return ids, unary
+ 
+ 
+ EntryClass = DFlash2Qwen3ForCausalLM

@@ -1,0 +1,2 @@
+b00f1a443bc48bf9d4122081528463b051fe64b1d867fb8c450233390358f4e3  before  vllm/v1/worker/gpu/spec_decode/speculator.py
+e197e54fd3b6c4831a374e85824e98e8904f53088485c2b14a8cea6a6c6cb2d9  after   vllm/v1/worker/gpu/spec_decode/speculator.py

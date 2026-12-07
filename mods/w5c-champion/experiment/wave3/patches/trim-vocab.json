@@ -1,0 +1,18 @@
+{
+  "full_verifier_rows": 248320,
+  "rank_ids": [
+    0,
+    98027
+  ],
+  "checkpoint_tail_ids": [
+    248044,
+    248319
+  ],
+  "total_drafter_rows": 98304,
+  "named_added_tokens": 33,
+  "named_id_range": [
+    248044,
+    248076
+  ],
+  "tail_rows": 276
+}

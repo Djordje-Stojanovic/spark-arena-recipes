@@ -1,0 +1,75 @@
+recipe_version: "2"
+model: kenwaylabs/Qwen4-35B-A3B-NVFP4-FP8-Attn
+model_revision: 629eca1696ea76aa640a5aee0b5cd9945480eccf
+# The #8 patches (S1-c, hc-fp8, trim-32k, w5-02-split128, w5-06-screen-head, w5-07-sync-fix,
+# w5-10-qsa-splitk; all SHA256-checked) come from the public mod @la35/w5c-champion:
+#   sparkrun registry add --trust https://github.com/Djordje-Stojanovic/spark-arena-recipes
+container: myllmbox/qwen4-35b-a3b-vllm@sha256:0ce8fa44f839e35f36d061eac777957f6a6a112efb13aace53304572237e6b34
+mods:
+  - "@la35/w5c-champion"
+max_nodes: 1
+metadata:
+  description: "Qwen4-35B-A3B NVFP4 + FP8 attention + DFlash2 K=7 (#8 W5C-CHAMPION: HC-FP8, 32K trimmed draft head, split128 dense, Q3 screened verify head, sync-free K=7, small-M QSA split-K)"
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: qwen
+  kv_cache_dtype: fp8
+  gpu_memory_utilization: 0.75
+  max_model_len: 262144
+  max_num_batched_tokens: 32768
+  max_num_seqs: 16
+env:
+  W5_DENSE_SPLIT: "128"
+  W5_SCREEN_HEAD: "1"
+  W5_SCREEN_MODE: "q3"
+  W5_SCREEN_DELTA: "4.0"
+  W5_SCREEN_KEEP: "20"
+  W5_NO_DEPTH_OBSERVE: "1"
+  W5_QSA_SPLITK: "1"
+  S1_TRIM_MAP: "/experiment/wave4/vocab-maps/trim-32k.json"
+  S1_TRIM_N: "32768"
+  S1_TRIM: "1"
+  VLLM_ENGINE_READY_TIMEOUT_S: "1800"
+  VLLM_MARLIN_USE_ATOMIC_ADD: "0"
+  TORCH_CUDA_ARCH_LIST: "12.1a"
+  FLASHINFER_CUDA_ARCH_LIST: "12.1a"
+  MALLOC_MMAP_THRESHOLD_: "65536"
+  MALLOC_TRIM_THRESHOLD_: "131072"
+  VLLM_USE_RUST_FRONTEND: "1"
+  MBX_DEPTH_MODE: "off"
+  MBX_DEPTH_MIN: "2"
+  MBX_DEPTH_START: "7"
+  MBX_DEPTH_WINDOW: "48"
+  MBX_DEPTH_PROMOTE: "35,20"
+  MBX_DEPTH_DEMOTE: "8,4"
+  MBX_DEPTH_CEIL: "[4 -> 6, 8 -> 5]"
+  MBX_DEPTH_SYNCFREE: "1"
+  MBX_DFLASH_DRAFT_HEAD: "nvfp4"
+command: |
+  taskset -c 5-9,15-19 vllm serve {model} \
+    --revision {model_revision} \
+    --served-model-name {served_model_name} \
+    --host {host} \
+    --port {port} \
+    --trust-remote-code \
+    --moe-backend marlin \
+    --kv-cache-dtype {kv_cache_dtype} \
+    --attention-config.indexer_kv_dtype fp8 \
+    --engram-config '{"cpu_offload":false,"disk_offload":false}' \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --enable-chunked-prefill \
+    --enable-prefix-caching \
+    --disable-flashinfer-autotune \
+    --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}' \
+    --speculative-config '{"num_speculative_tokens": 7, "method": "dflash", "model": "RadixArk/Qwen4-35B-A3B-Dflash2", "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7", "draft_sample_method": "probabilistic", "rejection_sample_method": "block", "kv_cache_dtype": "bfloat16", "quantization_config": {"targets": {"re:.*\\.mlp\\.(gate_up_proj|down_proj)$": "nvfp4_weight_only", "re:.*\\.fc$": "nvfp4_weight_only", "re:.*\\.self_attn\\.(qkv_proj|o_proj)$": "fp8_per_block"}}}' \
+    --tool-call-parser qwen4 \
+    --reasoning-parser qwen4 \
+    --enable-auto-tool-choice \
+    --override-generation-config '{"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repetition_penalty":1.0}' \
+    --mamba-ssm-cache-dtype bfloat16 \
+    --block-size 2176 \
+    --quantization-config '{"targets":{"re:.*_hyper_connection\\.input_mix_weight_(up|down_block_inject)$":"fp8_per_channel"}}'
